@@ -1,7 +1,7 @@
 # C2E — Console Command Engine
 
 C2E is a lightweight, async‑friendly console command framework for Python.  
-It provides a raw‑mode terminal engine (`LiveCLI`) and a flexible command DSL for building interactive CLIs with subcommands, parameters, flags, and argument metadata.
+It provides a terminal engine (`LiveCLI`) and a flexible command DSL for building interactive CLIs with subcommands, parameters, flags, and argument metadata.
 
 C2E is extracted from the ServerWatcher CLI and generalized into a reusable standalone library.
 
@@ -12,8 +12,10 @@ C2E is extracted from the ServerWatcher CLI and generalized into a reusable stan
 - **Async console loop**  
   Uses `asyncio.to_thread` to keep the event loop responsive.
 
-- **Raw terminal input**  
-  Reads characters directly using `termios` and `tty.setraw`.
+- **Direct terminal input**  
+  Reads characters using `termios` in cbreak mode, with Backspace, Ctrl-U,
+  Ctrl-C and Ctrl-D support. Set `echo = False` on your `LiveCLI` subclass if
+  the attached console already echoes input.
 
 - **Command DSL**  
   Decorators for commands, children, parameters, flags, and argument metadata.
@@ -22,7 +24,20 @@ C2E is extracted from the ServerWatcher CLI and generalized into a reusable stan
   Built‑in help for commands, subcommands, and argument‑level usage.
 
 - **Dynamic parameter/flag injection**  
-  Child functions receive parameter values and flag states via wrapped globals.
+  Handlers read parameter values and flag states by calling their names, e.g.
+  `count()`. The names are bound only while the handler runs; copy a value to a
+  local variable before using it in background work that outlives the handler.
+
+- **Sync or async handlers**  
+  `async def` commands run on the event loop that is running `LiveCLI.run()`.
+
+- **Strict input**  
+  Unknown flags and parameters, invalid values and extra arguments are reported
+  instead of ignored.
+
+- **Error isolation**  
+  An exception in a command is shown and logged to the `c2e` logger, and the
+  console keeps running. Override `LiveCLI.on_error()` to change this.
 
 - **One-shot argv dispatch**
   `LiveCLI.run_argv()` maps the same command DSL to conventional shell arguments

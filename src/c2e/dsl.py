@@ -340,7 +340,7 @@ def help_arg(child, meta):
     opt = []
 
     for pn in meta.params:
-        ps = child.params.get(pn)
+        ps = child.params.get(pn.replace('-', '_'))
         t = ps.type_.__name__ if ps else 'str'
         if pn in meta.required_params:
             req.append(res(f'<dark_gray>\\<<reset>{pn}:{t}<dark_gray>\\><reset>'))
@@ -361,7 +361,7 @@ def help_arg(child, meta):
         lines.append('')
         lines.append(res('\0    <light_purple>Params:<reset>'))
         for pn in meta.params:
-            ps = child.params.get(pn)
+            ps = child.params.get(pn.replace('-', '_'))
             if not ps:
                 continue
             t = ps.type_.__name__
@@ -372,7 +372,7 @@ def help_arg(child, meta):
         lines.append('')
         lines.append(res('\0    <light_purple>Flags:<reset>'))
         for fn in meta.flags:
-            fs = child.flags.get(fn)
+            fs = child.flags.get(fn.replace('-', '_'))
             if not fs:
                 continue
             d = fs.desc or 'No description'

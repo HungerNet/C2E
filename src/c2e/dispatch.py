@@ -1,9 +1,11 @@
 import argparse
+import asyncio
 import inspect
 import sys
 
 from mapres import res
 from .dsl import COMMANDS, parse_line, help_command, help_child, help_arg
+from .inject import injected
 
 
 def help_cmd_arg(cmd, meta):
@@ -16,7 +18,7 @@ def help_cmd_arg(cmd, meta):
     opt = []
 
     for pn in meta.params:
-        ps = cmd.params.get(pn)
+        ps = cmd.params.get(pn.replace('-', '_'))
         t = ps.type_.__name__ if ps else 'str'
         if pn in meta.required_params:
             req.append(res(f'<dark_gray>\\<<reset>{pn}:{t}<dark_gray>\\><reset>'))
@@ -35,7 +37,7 @@ def help_cmd_arg(cmd, meta):
         lines.append('')
         lines.append(res('\0    <light_purple>Params:<reset>'))
         for pn in meta.params:
-            ps = cmd.params.get(pn)
+            ps = cmd.params.get(pn.replace('-', '_'))
             if not ps:
                 continue
             t = ps.type_.__name__
@@ -48,13 +50,147 @@ def help_cmd_arg(cmd, meta):
         lines.append('')
         lines.append(res('\0    <light_purple>Flags:<reset>'))
         for fn in meta.flags:
-            fs = cmd.flags.get(fn)
+            fs = cmd.flags.get(fn.replace('-', '_'))
             if not fs:
                 continue
             d = fs.desc or 'No description'
             lines.append(res(f'\0        <blue>--{fn}<reset>: <gray>{d}<reset>'))
 
     return '\n'.join(lines)
+
+
+class UsageError(Exception):
+    """The user's input does not match the command's definition."""
+
+
+def _error(cli, text):
+    # `text` can contain user input, so it must never be parsed as markup.
+    return cli.safePrint(res('<red>Error:<reset> <gray>') + text + res('<reset>'))
+
+
+def _positional_parameters(func):
+    """Positional parameters of a handler, excluding the leading `cli`."""
+    return [
+        parameter
+        for parameter in list(inspect.signature(func).parameters.values())[1:]
+        if parameter.kind in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        )
+    ]
+
+
+def _check_positionals(spec, kind, values):
+    parameters = _positional_parameters(spec.func)
+    required = [p for p in parameters if p.default is inspect.Parameter.empty]
+    if len(values) < len(required):
+        if len(parameters) == 1:
+            raise UsageError(f'{kind} {spec.name} requires an argument')
+        raise UsageError(f'Missing argument {required[len(values)].name}')
+
+    variadic = any(
+        p.kind is inspect.Parameter.VAR_POSITIONAL
+        for p in inspect.signature(spec.func).parameters.values()
+    )
+    if len(values) > len(parameters) and not variadic:
+        raise UsageError(f'Unexpected argument {values[len(parameters)]}')
+
+
+def _check_required_params(spec, arg, values):
+    """Enforce the params that `__args__` marks as required for `arg`."""
+    meta = spec.args_meta.get(str(arg))  # run_argv may have converted it
+    if not meta:
+        return
+    for name in meta.params:
+        key = name.replace('-', '_')
+        if name in meta.required_params and key in spec.params and values[key] is None:
+            raise UsageError(f'Missing required parameter {name}')
+
+
+def _match_options(spec, arg, params, flags):
+    """Match typed params and flags to the spec, rejecting anything unknown."""
+    meta = spec.args_meta.get(arg)
+
+    # Names documented in `__args__` but never registered stay accepted.
+    known_flags = set(spec.flags)
+    known_params = {key.lower(): key for key in spec.params}
+    documented_params = set()
+    if meta:
+        known_flags.update(f.replace('-', '_') for f in meta.flags)
+        documented_params.update(p.replace('-', '_').lower() for p in meta.params)
+
+    present = set()
+    for name in flags:
+        key = name.replace('-', '_')
+        if key not in known_flags:
+            raise UsageError(f'Unknown flag --{name}')
+        present.add(key)
+
+    values = {key: param.default for key, param in spec.params.items()}
+    for name, raw in params.items():
+        normalized = name.replace('-', '_').lower()
+        key = known_params.get(normalized)
+        if key is None:
+            if normalized in documented_params:
+                continue
+            raise UsageError(f'Unknown parameter {name}')
+        type_ = spec.params[key].type_
+        try:
+            values[key] = type_(raw)
+        except Exception:
+            expected = getattr(type_, '__name__', str(type_))
+            raise UsageError(f'Invalid value {raw!r} for {name} (expected {expected})') from None
+
+    _check_required_params(spec, arg, values)
+    return values, present
+
+
+def _call(cli, spec, positionals, accessors):
+    """Run a handler, resolving `async def` handlers to their result.
+
+    From synchronous code (or LiveCLI's worker thread) this returns the final
+    result. When called on a running event loop it cannot block, so an async
+    handler yields an awaitable instead.
+    """
+    globals_ = spec.func.__globals__
+    with injected(globals_, accessors):
+        result = spec.func(cli, *positionals)
+    if not inspect.isawaitable(result):
+        return result
+
+    async def finish():
+        with injected(globals_, accessors):
+            return await result
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        pass
+    else:
+        return finish()
+
+    # LiveCLI.run() dispatches from a worker thread; keep async handlers on the
+    # application's own loop so they can use its tasks, locks and connections.
+    loop = getattr(cli, '_c2e_loop', None)
+    if loop is not None and loop.is_running():
+        return asyncio.run_coroutine_threadsafe(finish(), loop).result()
+    return asyncio.run(finish())
+
+
+def _run_line(cli, spec, kind, positionals, parsed):
+    try:
+        _check_positionals(spec, kind, positionals)
+        arg = positionals[0] if positionals else None
+        values, present = _match_options(spec, arg, parsed.params, parsed.flags)
+    except UsageError as exc:
+        return _error(cli, str(exc))
+
+    accessors = {}
+    for key, param in spec.params.items():
+        accessors[key] = lambda func=param.func, value=values[key]: func(value)
+    for key in spec.flags:
+        accessors[key] = lambda value=key in present: value
+    return _call(cli, spec, positionals, accessors)
 
 
 def dispatch(cli, line):
@@ -64,126 +200,38 @@ def dispatch(cli, line):
 
     cmd = COMMANDS.get(p.sub)
     if not cmd:
-        return cli.safePrint(res(f'<red>Error:<reset> <gray>Unknown command {p.sub}<reset>'))
+        return _error(cli, f'Unknown command {p.sub}')
 
     # top-level help (no args)
     if 'help' in p.flags and not p.pos:
         return cli.safePrint(help_command(cmd))
 
-    # ------------------------------------------------------------
-    # CASE 1: command has children → existing child logic
-    # ------------------------------------------------------------
     if cmd.children:
         if not p.pos:
-            return cli.safePrint(res('<red>Error:<reset> <gray>Missing subcommand<reset>'))
+            return _error(cli, 'Missing subcommand')
 
         cname = p.pos[0]
         child = cmd.children.get(cname)
         if not child:
-            return cli.safePrint(res(f'<red>Error:<reset> <gray>Unknown subcommand {cname}<reset>'))
+            return _error(cli, f'Unknown subcommand {cname}')
 
-        if 'help' in p.flags and len(p.pos) == 1:
-            return cli.safePrint(help_child(child))
-
-        if 'help' in p.flags and len(p.pos) >= 2:
-            an = p.pos[1]
-            meta = child.args_meta.get(an)
+        if 'help' in p.flags:
+            if len(p.pos) == 1:
+                return cli.safePrint(help_child(child))
+            meta = child.args_meta.get(p.pos[1])
             if not meta:
-                return cli.safePrint(res(f'<red>Error:<reset> <gray>Unknown argument {an}<reset>'))
+                return _error(cli, f'Unknown argument {p.pos[1]}')
             return cli.safePrint(help_arg(child, meta))
 
-        arg = p.pos[1] if len(p.pos) > 1 else None
-        if child.requires_arg and arg is None:
-            return cli.safePrint(
-                res(f'<red>Error:<reset> <gray>Subcommand {child.name} requires an argument<reset>')
-            )
+        return _run_line(cli, child, 'Subcommand', p.pos[1:], p)
 
-        g = child.func.__globals__
-
-        for n, ps in child.params.items():
-            if n in p.params:
-                try:
-                    v = ps.type_(p.params[n])
-                except Exception:
-                    v = ps.default
-            else:
-                v = ps.default
-
-            def wrap(f=ps.func, val=v):
-                def w():
-                    return f(val)
-                return w
-
-            g[n] = wrap()
-
-        for n, fs in child.flags.items():
-            present = n in p.flags
-
-            def wrap(f=fs.func, pr=present):
-                def w():
-                    return pr
-                return w
-
-            g[n] = wrap()
-
-        f = child.func
-        if f.__code__.co_argcount >= 2:
-            return f(cli, arg)
-        return f(cli)
-
-    # ------------------------------------------------------------
-    # CASE 2: command has NO children → treat like child
-    # ------------------------------------------------------------
-    arg = p.pos[0] if p.pos else None
-
-    # arg-level help for top-level commands
-    if 'help' in p.flags and arg is not None:
-        meta = cmd.args_meta.get(arg)
+    if 'help' in p.flags:
+        meta = cmd.args_meta.get(p.pos[0])
         if not meta:
-            return cli.safePrint(res(f'<red>Error:<reset> <gray>Unknown argument {arg}<reset>'))
+            return _error(cli, f'Unknown argument {p.pos[0]}')
         return cli.safePrint(help_cmd_arg(cmd, meta))
 
-    # command-level help (no arg)
-    if 'help' in p.flags and arg is None:
-        return cli.safePrint(help_command(cmd))
-
-    if cmd.requires_arg and arg is None:
-        return cli.safePrint(
-            res(f'<red>Error:<reset> <gray>Command {cmd.name} requires an argument<reset>')
-        )
-
-    g = cmd.func.__globals__
-
-    for n, ps in cmd.params.items():
-        if n in p.params:
-            try:
-                v = ps.type_(p.params[n])
-            except Exception:
-                v = ps.default
-        else:
-            v = ps.default
-
-        def wrap(f=ps.func, val=v):
-            def w():
-                return f(val)
-            return w
-
-        g[n] = wrap()
-
-    for n, fs in cmd.flags.items():
-        present = n in p.flags
-
-        def wrap(f=fs.func, pr=present):
-            def w():
-                return pr
-            return w
-
-        g[n] = wrap()
-
-    f = cmd.func
-    if f.__code__.co_argcount >= 2:
-        return f(cli, arg)
-    return f(cli)
+    return _run_line(cli, cmd, 'Command', p.pos, p)
 
 
 def dispatch_argv(cli, argv=None, *, prog='c2e', description=None, default_command=None):
@@ -201,20 +249,13 @@ def dispatch_argv(cli, argv=None, *, prog='c2e', description=None, default_comma
     subparsers = parser.add_subparsers(dest='_c2e_command', required=True)
 
     def add_options(command_parser, spec):
-        signature = inspect.signature(spec.func)
-        positional_parameters = list(signature.parameters.values())[1:]
-        positional_parameters = [
-            parameter
-            for parameter in positional_parameters
-            if parameter.kind in (
-                inspect.Parameter.POSITIONAL_ONLY,
-                inspect.Parameter.POSITIONAL_OR_KEYWORD,
-            )
-        ]
-
-        for parameter in positional_parameters:
+        for parameter in _positional_parameters(spec.func):
             annotation = parameter.annotation
-            argument_type = annotation if isinstance(annotation, type) else str
+            # `Parameter.empty` is itself a class, so rule it out explicitly.
+            if annotation is inspect.Parameter.empty or not isinstance(annotation, type):
+                argument_type = str
+            else:
+                argument_type = annotation
             options = {'type': argument_type}
             if parameter.default is not inspect.Parameter.empty:
                 options['nargs'] = '?'
@@ -252,32 +293,21 @@ def dispatch_argv(cli, argv=None, *, prog='c2e', description=None, default_comma
 
     parsed = parser.parse_args(arguments)
     spec = parsed._c2e_spec
-    signature = inspect.signature(spec.func)
-    positional_names = [
-        parameter.name
-        for parameter in list(signature.parameters.values())[1:]
-        if parameter.kind in (
-            inspect.Parameter.POSITIONAL_ONLY,
-            inspect.Parameter.POSITIONAL_OR_KEYWORD,
-        )
+    positionals = [
+        getattr(parsed, parameter.name)
+        for parameter in _positional_parameters(spec.func)
     ]
-    positional_values = [getattr(parsed, name) for name in positional_names]
 
-    globals_ = spec.func.__globals__
-    for name, param in spec.params.items():
-        value = getattr(parsed, name)
+    try:
+        _check_required_params(
+            spec,
+            positionals[0] if positionals else None,
+            {key: getattr(parsed, key) for key in spec.params},
+        )
+    except UsageError as exc:
+        parser.error(str(exc))
 
-        def wrap(func=param.func, val=value):
-            return func(val)
-
-        globals_[name] = wrap
-
-    for name, flag in spec.flags.items():
-        present = getattr(parsed, name)
-
-        def wrap(func=flag.func, enabled=present):
-            return func(enabled)
-
-        globals_[name] = wrap
-
-    return spec.func(cli, *positional_values)
+    accessors = {}
+    for key, option in {**spec.params, **spec.flags}.items():
+        accessors[key] = lambda func=option.func, value=getattr(parsed, key): func(value)
+    return _call(cli, spec, positionals, accessors)

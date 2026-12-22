@@ -1,14 +1,41 @@
+import asyncio
 import cmd
+import codecs
+import logging
+import os
+import select
 import sys
 import termios
+import threading
 import tty
-import asyncio
+import unicodedata
 
-from .dispatch import dispatch, dispatch_argv
+from .dispatch import _error, dispatch, dispatch_argv
+
+log = logging.getLogger('c2e')
+
+# How often a blocked read checks whether the console is shutting down.
+_POLL_SECONDS = 0.1
+
+
+def _width(text):
+    '''Number of terminal cells the text occupies.'''
+    return sum(
+        0 if unicodedata.combining(ch)
+        else 2 if unicodedata.east_asian_width(ch) in 'WF'
+        else 1
+        for ch in text
+    )
 
 
 class LiveCLI(cmd.Cmd):
     prompt = ''
+
+    # Show typed characters. Turn off when the attached console echoes by itself.
+    echo = True
+
+    _c2e_loop = None
+    _reader_stop = None
 
     def safePrint(self, msg='', end='\n', write_buffer=True):
         text = str(msg)
@@ -19,36 +46,118 @@ class LiveCLI(cmd.Cmd):
         print(text, end=end)
 
     def read_line_raw(self):
+        '''Read one line, with basic editing. Raises EOFError at end of input.
+
+        The terminal is put in cbreak rather than raw mode, so Ctrl-C still
+        raises SIGINT and output printed meanwhile keeps its line breaks.
+        '''
         fd = sys.stdin.fileno()
+        if not os.isatty(fd):
+            return self._read_line(fd, echo=False)
+
         old = termios.tcgetattr(fd)
         try:
-            tty.setraw(fd)
-            chars = []
-            while True:
-                ch = sys.stdin.read(1)
-                if ch in ('\r', '\n'):
-                    break
-                chars.append(ch)
-            return ''.join(chars)
+            # TCSADRAIN keeps type-ahead and pasted lines; the default drops them.
+            tty.setcbreak(fd, termios.TCSADRAIN)
+            return self._read_line(fd, echo=self.echo and sys.stdout.isatty())
         finally:
             termios.tcsetattr(fd, termios.TCSADRAIN, old)
 
-    async def run(self):
+    def _read_line(self, fd, echo):
+        stop = self._reader_stop
+        decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
+        chars = []
+        escape = ''
+
+        def show(text):
+            if echo:
+                sys.stdout.write(text)
+                sys.stdout.flush()
+
+        def erase(count):
+            for _ in range(min(count, len(chars))):
+                cells = _width(chars.pop())
+                show('\b' * cells + ' ' * cells + '\b' * cells)
+
         while True:
-            line = await asyncio.to_thread(self.read_line_raw)
-            line = line.strip()
-            if not line:
+            if stop is not None and stop.is_set():
+                raise EOFError
+            if not select.select([fd], [], [], _POLL_SECONDS)[0]:
+                escape = ''  # a lone Esc press, not the start of a sequence
                 continue
 
-            buf = getattr(self, 'buffer', None)
-            if buf is not None and getattr(buf, 'enabled', False):
-                if not line.startswith(("view", "clear")):
-                    buf.captured.append(line)
+            # One byte at a time: whatever follows the line stays unread, so a
+            # handler that calls input() still receives it.
+            try:
+                data = os.read(fd, 1)
+            except OSError:  # the terminal went away
+                data = b''
+            if not data:
+                if chars:
+                    return ''.join(chars)
+                raise EOFError
 
-            stop = await asyncio.to_thread(self.onecmd, line)
-            self.safePrint("", write_buffer=False)
-            if stop:
-                break
+            for ch in decoder.decode(data):
+                if escape:
+                    # Swallow arrow keys and similar: Esc [ ... final, Esc O x, Esc x
+                    escape += ch
+                    if len(escape) == 2 and ch in '[O':
+                        continue
+                    if escape[1] != '[' or '@' <= ch <= '~':
+                        escape = ''
+                elif ch in '\r\n':
+                    show('\n')
+                    return ''.join(chars)
+                elif ch == '\x1b':
+                    escape = ch
+                elif ch == '\x04':  # Ctrl-D
+                    if not chars:
+                        raise EOFError
+                elif ch in '\x7f\b':
+                    erase(1)
+                elif ch == '\x15':  # Ctrl-U
+                    erase(len(chars))
+                elif ch == '\t' or ch.isprintable():
+                    ch = ' ' if ch == '\t' else ch
+                    chars.append(ch)
+                    show(ch)
+
+    async def run(self):
+        '''Read and run commands until one returns true or input ends.'''
+        self._c2e_loop = asyncio.get_running_loop()
+        self._reader_stop = stop_reading = threading.Event()
+        try:
+            while True:
+                try:
+                    line = await asyncio.to_thread(self.read_line_raw)
+                except EOFError:
+                    break
+                line = line.strip()
+                if not line:
+                    continue
+
+                buf = getattr(self, 'buffer', None)
+                if buf is not None and getattr(buf, 'enabled', False):
+                    if not line.startswith(("view", "clear")):
+                        buf.captured.append(line)
+
+                try:
+                    stop = await asyncio.to_thread(self.onecmd, line)
+                except Exception as exc:
+                    stop = self.on_error(line, exc)
+                self.safePrint("", write_buffer=False)
+                if stop:
+                    break
+        finally:
+            # Without this a cancelled run() leaves its reader thread blocked,
+            # which keeps the process from exiting.
+            stop_reading.set()
+            self._c2e_loop = None
+
+    def on_error(self, line, exc):
+        '''Handle an exception raised by a command. Return true to stop run().'''
+        _error(self, f'{type(exc).__name__}: {exc}')
+        log.error('Command failed: %s', line.split()[0], exc_info=exc)
 
     def onecmd(self, line):
         return dispatch(self, line)
