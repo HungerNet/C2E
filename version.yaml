@@ -1,5 +1,5 @@
 run: true
-version: '1-dev.15'
+version: '1-dev.16'
 description: |
   Dev 1:
   - Initial scaffold
@@ -31,3 +31,11 @@ description: |
   - Keep the console running when a command fails
   - Support async def commands
   - Stop params and flags from overwriting module globals
+  Dev 16:
+  - Support quoted text, URLs and Windows paths at the prompt
+  - Convert arguments to their annotations at the prompt, and read true/false, yes/no and on/off as booleans
+  - Add built-in help and exit commands (define your own to replace them)
+  - Support Windows
+  - Clean up help screens, and show plain text when colors are not enabled
+  - Fix run_argv with "%" in descriptions, *args handlers, same-named options and default_command
+  - Fix children named "params", one-line __args__ and commands without source code
