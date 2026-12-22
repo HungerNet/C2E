@@ -13,15 +13,17 @@ C2E is extracted from the ServerWatcher CLI and generalized into a reusable stan
   Uses `asyncio.to_thread` to keep the event loop responsive.
 
 - **Direct terminal input**  
-  Reads characters using `termios` in cbreak mode, with Backspace, Ctrl-U,
-  Ctrl-C and Ctrl-D support. Set `echo = False` on your `LiveCLI` subclass if
+  Line editing with Backspace, Ctrl-U, Ctrl-C and Ctrl-D on Linux, macOS and
+  Windows. Set `echo = False` on your `LiveCLI` subclass if
   the attached console already echoes input.
 
 - **Command DSL**  
   Decorators for commands, children, parameters, flags, and argument metadata.
 
 - **Automatic help generation**  
-  Built‑in help for commands, subcommands, and argument‑level usage.
+  Built‑in help for commands, subcommands, and argument‑level usage, through
+  `help`, `help <command>` or `<command> --help`. `exit` closes the console.
+  Define your own `help` or `exit` command to replace these.
 
 - **Dynamic parameter/flag injection**  
   Handlers read parameter values and flag states by calling their names, e.g.
@@ -47,7 +49,7 @@ C2E is extracted from the ServerWatcher CLI and generalized into a reusable stan
   `safePrint()` integrates with external buffer systems without breaking terminal output.
 
 - **Minimal dependencies**  
-  Only Python standard library + optional MapRes for color formatting.
+  Only the Python standard library and MapRes, which does the color formatting.
 
 ---
 
@@ -56,6 +58,47 @@ C2E is extracted from the ServerWatcher CLI and generalized into a reusable stan
 ```bash
 pip install c2e
 ```
+
+## Interactive Console
+
+```python
+import asyncio
+
+from c2e import LiveCLI, command, enable_default_colors
+
+
+@command('resize')
+def resize(cli, path, scale: float = 1.0):
+  '''Resize an image'''
+  cli.safePrint(f'{path} x{scale}, quality {quality()}, dry run: {dry_run()}')
+
+
+@resize.param('quality', type=int, default=80)
+def _quality(value):
+  '''Quality from 1 to 100'''
+  return value
+
+
+@resize.flag('dry-run')
+def _dry_run(value):
+  '''Only show what would happen'''
+  return value
+
+
+enable_default_colors()  # optional; without it messages are plain text
+asyncio.run(LiveCLI().run())
+```
+
+```text
+resize "my photo.png" 0.5 quality:90 --dry-run
+```
+
+- `name:value` sets a parameter and `--name` sets a flag. Hyphens in their names
+  become underscores in Python.
+- Use single or double quotes for text with spaces, or to pass something like
+  `"host:8080"` or `"--text"` as a plain argument. URLs need no quotes.
+- Arguments are converted to the handler's annotations. Booleans accept
+  `true`/`false`, `yes`/`no`, `on`/`off` and `1`/`0`.
 
 ## Process Arguments
 
@@ -75,5 +118,6 @@ if __name__ == '__main__':
   LiveCLI().run_argv(prog='example')
 ```
 
-Existing `LiveCLI.onecmd()` and interactive `parse_line()` behavior remains
-available unchanged.
+`default_command` names the command to run when the arguments do not start with
+one. To run a line of console syntax instead, use `LiveCLI.onecmd()`.
+

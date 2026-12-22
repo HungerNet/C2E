@@ -1,3 +1,4 @@
+from .colors import enable_default_colors
 from .core import LiveCLI
 from .dsl import command
 from .dispatch import dispatch, dispatch_argv
@@ -7,4 +8,5 @@ __all__ = [
     'command',
     'dispatch',
     'dispatch_argv',
+    'enable_default_colors',
 ]

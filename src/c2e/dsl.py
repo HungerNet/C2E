@@ -1,7 +1,10 @@
+import ast
 from dataclasses import dataclass
 import inspect
+import re
 
-from mapres import res
+# Re-exported: these used to be defined here.
+from .help import help_arg, help_child, help_command  # noqa: F401
 
 COMMANDS = {}
 
@@ -53,27 +56,35 @@ class BaseSpec:
         return d.strip().splitlines()[0].strip() if d else None
 
     def _extract_args_block(self):
-        src = inspect.getsource(self.func)
-        lines = src.splitlines()
-        block = []
-        in_block = False
+        '''Read the string assigned to `__args__` in the function body.
 
-        for line in lines:
-            s = line.strip()
-            if s.startswith('__args__'):
-                in_block = True
-                continue
-            if in_block:
-                if s.startswith(("'''", '"""')):
-                    if not block:
-                        continue
-                    else:
-                        break
-                block.append(line)
+        Function locals are only visible in the source. When that is missing
+        (REPL, exec, frozen apps) commands still work, without this metadata;
+        set `func.__args__` before registering the command to supply it.
+        '''
+        try:
+            source = inspect.getsource(self.func)
+        except (OSError, TypeError):
+            return
+        if source[:1].isspace():  # nested or in a class: give it a parent block
+            source = 'if True:\n' + source
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:  # e.g. a lambda in the middle of an expression
+            return
 
-        if block:
-            raw = '\n'.join(l.strip() for l in block)
-            setattr(self.func, '__args__', raw)
+        function = next(
+            (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))),
+            None,
+        )
+        for node in function.body if function else ():
+            if (
+                isinstance(node, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == '__args__' for t in node.targets)
+                and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, str)
+            ):
+                self.func.__args__ = node.value.value
 
     def _parse_args_meta(self):
         raw = getattr(self.func, '__args__', None)
@@ -170,7 +181,10 @@ class CommandSpec(BaseSpec):
         def deco(f):
             c = ChildSpec(self, name, f)
             self.children[name] = c
-            setattr(self, name, c)
+            # Expose it as an attribute too, unless that would hide our own
+            # (a child may well be called "params" or "flags").
+            if isinstance(getattr(self, name, c), ChildSpec):
+                setattr(self, name, c)
             return c
         return deco
 
@@ -194,188 +208,42 @@ class ParsedArgs:
     params: dict[str, str]
 
 
-def parse_line(raw):
-    raw = raw.strip()
-    if not raw:
-        return ParsedArgs(None, [], {}, {})
+# A token is a quoted string, optionally after "key:", or a run of non-spaces.
+# Quotes only count when they enclose the whole value, so "don't" stays as it is.
+_TOKEN = re.compile(
+    r'''(?:(?P<key>[^\W\d][\w-]*):)?(?P<quote>["'])(?P<text>.*?)(?P=quote)(?=\s|$)'''
+    r'''|(?P<plain>\S+)'''
+)
 
-    parts = raw.split()
-    sub = parts[0]
+# "key:value", where the key could be a parameter name and the value does not
+# make it a URL (https://...) or a Windows path (C:\\...).
+_PARAM = re.compile(r'([^\W\d][\w-]*):(?!//|\\)(.*)', re.DOTALL)
+
+
+def parse_line(raw):
+    '''Split a console line into command, positionals, flags and params.
+
+    Quoted text is always taken literally: `"a b"` and `"--x"` are positionals.
+    '''
+    sub = None
     pos = []
     flags = {}
     params = {}
 
-    for t in parts[1:]:
-        if t.startswith('--'):
-            flags[t[2:]] = True
-        elif ':' in t:
-            k, v = t.split(':', 1)
-            params[k.lower()] = v
+    for match in _TOKEN.finditer(raw):
+        token = match['plain']
+        if sub is None:
+            sub = match['text'] if token is None else token
+        elif token is None:
+            if match['key']:
+                params[match['key'].lower()] = match['text']
+            else:
+                pos.append(match['text'])
+        elif token.startswith('--'):
+            flags[token[2:]] = True
+        elif param := _PARAM.fullmatch(token):
+            params[param[1].lower()] = param[2]
         else:
-            pos.append(t)
+            pos.append(token)
 
     return ParsedArgs(sub, pos, flags, params)
-
-
-def help_command(cmd):
-    lines = []
-    d = cmd.desc or 'No description'
-    lines.append(res(f'<bold><yellow>{cmd.name}<reset>: <gray>{d}<reset>'))
-
-    # Usage
-    if cmd.children:
-        if cmd.is_namespace:
-            u = res(f'<aqua>Usage:<reset> <gold>{cmd.name}<reset> <dark_gray>\\<<reset>child<dark_gray>\\><reset>')
-        else:
-            u = res(f'<aqua>Usage:<reset> <gold>{cmd.name}<reset> <dark_gray>[<reset>child<dark_gray>]<reset>')
-    else:
-        u = res(f'<aqua>Usage:<reset> <gold>{cmd.name}<reset>')
-        if cmd.args_meta:
-            if cmd.requires_arg:
-                u += res(' <dark_gray>\\<<reset>arg<dark_gray>\\><reset>')
-            elif cmd.optional_arg:
-                u += res(' <dark_gray>[<reset>arg<dark_gray>]<reset>')
-        if cmd.params:
-            u += res(' <dark_gray>[<reset>params<dark_gray>]<reset>')
-        if cmd.flags:
-            u += res(' <dark_gray>[<reset>--flags<dark_gray>]<reset>')
-    lines.append(u)
-
-    # Args (for commands without children)
-    if cmd.args_meta:
-        lines.append('')
-        lines.append(res('\0    <light_purple>Args:<reset>'))
-        for a, m in cmd.args_meta.items():
-            parts = [res(f'<green>{a}<reset>')]
-            for pn in m.params:
-                parts.append(res(f'<dark_gray>[<reset>{pn}<dark_gray>]<reset>'))
-            for fn in m.flags:
-                parts.append(res(f'<dark_gray>[<reset>--{fn}<dark_gray>]<reset>'))
-            lines.append('\0        ' + ' '.join(parts))
-
-    # Params
-    if cmd.params:
-        lines.append('')
-        lines.append(res('\0    <light_purple>Params:<reset>'))
-        for n, ps in cmd.params.items():
-            t = ps.type_.__name__
-            d = ps.desc or 'No description'
-            lines.append(
-                res(f'\0        <blue>{n}<reset> (type=<gold>{t}<reset>, default=<gray>{ps.default}<reset>): <gray>{d}<reset>')
-            )
-
-    # Flags
-    if cmd.flags:
-        lines.append('')
-        lines.append(res('\0    <light_purple>Flags:<reset>'))
-        for n, fs in cmd.flags.items():
-            d = fs.desc or 'No description'
-            lines.append(res(f'\0        <blue>--{fs.name}<reset>: <gray>{d}<reset>'))
-
-    # Children
-    if cmd.children:
-        lines.append('')
-        lines.append(res('\0    <light_purple>Children:<reset>'))
-        for n, c in cmd.children.items():
-            cd = c.desc or 'No description'
-            lines.append(res(f'\0        <green>{n}<reset>: <gray>{cd}<reset>'))
-
-    return '\n'.join(lines)
-
-
-def help_child(child):
-    lines = []
-    d = child.desc or 'No description'
-    p = child.parent.name
-    lines.append(res(f'<bold><green>{child.name}<reset>: <gray>{d}<reset>'))
-
-    u = res(f'<aqua>Usage:<reset> <gold>{p}<reset> <green>{child.name}<reset>')
-    if child.requires_arg:
-        u += res(' <dark_gray>\\<<reset>arg<dark_gray>\\><reset>')
-    elif child.optional_arg:
-        u += res(' <dark_gray>[<reset>arg<dark_gray>]<reset>')
-    if child.params:
-        u += res(' <dark_gray>[<reset>params<dark_gray>]<reset>')
-    if child.flags:
-        u += res(' <dark_gray>[<reset>--flags<dark_gray>]<reset>')
-    lines.append(u)
-
-    if child.args_meta:
-        lines.append('')
-        lines.append(res('\0    <light_purple>Args:<reset>'))
-        for a, m in child.args_meta.items():
-            parts = [res(f'<green>{a}<reset>')]
-            for pn in m.params:
-                parts.append(res(f'<dark_gray>[<reset>{pn}<dark_gray>]<reset>'))
-            for fn in m.flags:
-                parts.append(res(f'<dark_gray>[<reset>--{fn}<dark_gray>]<reset>'))
-            lines.append('\0        ' + ' '.join(parts))
-
-    if child.params:
-        lines.append('')
-        lines.append(res('\0    <light_purple>Params:<reset>'))
-        for n, ps in child.params.items():
-            t = ps.type_.__name__
-            d = ps.desc or 'No description'
-            lines.append(res(f'\0        <blue>{n}<reset> (type=<gold>{t}<reset>, default=<gray>{ps.default}<reset>): <gray>{d}<reset>'))
-
-    if child.flags:
-        lines.append('')
-        lines.append(res('\0    <light_purple>Flags:<reset>'))
-        for n, fs in child.flags.items():
-            d = fs.desc or 'No description'
-            lines.append(res(f'\0        <blue>--{fs.name}<reset>: <gray>{d}<reset>'))
-
-    return '\n'.join(lines)
-
-
-def help_arg(child, meta):
-    lines = []
-    p = child.parent.name
-    a = meta.name
-    lines.append(res(f'<bold><aqua>{a}<reset>: <gray>Retrieve and print the {a} of the server<reset>'))
-
-    u = res(f'<aqua>Usage:<reset> <gold>{p}<reset> <green>{child.name}<reset> <aqua>{a}<reset>')
-    req = []
-    opt = []
-
-    for pn in meta.params:
-        ps = child.params.get(pn.replace('-', '_'))
-        t = ps.type_.__name__ if ps else 'str'
-        if pn in meta.required_params:
-            req.append(res(f'<dark_gray>\\<<reset>{pn}:{t}<dark_gray>\\><reset>'))
-        else:
-            opt.append(res(f'<dark_gray>[<reset>{pn}:{t}<dark_gray>]<reset>'))
-
-    if req:
-        u += ' ' + ' '.join(req)
-    if opt:
-        u += ' ' + ' '.join(opt)
-
-    if meta.flags:
-        u += res(' <dark_gray>[<reset>--flags<dark_gray>]<reset>')
-
-    lines.append(u)
-
-    if meta.params:
-        lines.append('')
-        lines.append(res('\0    <light_purple>Params:<reset>'))
-        for pn in meta.params:
-            ps = child.params.get(pn.replace('-', '_'))
-            if not ps:
-                continue
-            t = ps.type_.__name__
-            d = ps.desc or 'No description'
-            lines.append(res(f'\0        <blue>{pn}<reset> (type=<gold>{t}<reset>, default=<gray>{ps.default}<reset>): <gray>{d}<reset>'))
-
-    if meta.flags:
-        lines.append('')
-        lines.append(res('\0    <light_purple>Flags:<reset>'))
-        for fn in meta.flags:
-            fs = child.flags.get(fn.replace('-', '_'))
-            if not fs:
-                continue
-            d = fs.desc or 'No description'
-            lines.append(res(f'\0        <blue>--{fn}<reset>: <gray>{d}<reset>'))
-
-    return '\n'.join(lines)

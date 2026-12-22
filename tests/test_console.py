@@ -1,8 +1,6 @@
 '''Tests for the interactive loop, using a real pseudo-terminal.'''
 
-import asyncio
 import os
-import pty
 import select
 import signal
 import subprocess
@@ -11,42 +9,7 @@ import time
 
 import pytest
 
-from c2e import LiveCLI, command
-
-APP = '''
-import asyncio, sys
-from c2e import LiveCLI, command
-
-@command('say')
-def say(cli, *words):
-    print('GOT', '|'.join(words), flush=True)
-
-@command('ask')
-def ask(cli):
-    print('ANSWER', input(), flush=True)
-
-@command('quit')
-def quit_(cli):
-    return True
-
-class App(LiveCLI):
-    echo = 'noecho' not in sys.argv
-    def read_line_raw(self):
-        if not getattr(self, 'ready', False):
-            self.ready = True
-            print('READY', flush=True)
-        return super().read_line_raw()
-
-async def main():
-    async def ticker():
-        await asyncio.sleep(0.4)
-        print('tick1\\ntick2', flush=True)
-    task = asyncio.create_task(ticker()) if 'tick' in sys.argv else None
-    await App().run()
-    print('CLEAN EXIT', flush=True)
-
-asyncio.run(main())
-'''
+pty = pytest.importorskip('pty')  # not available on Windows
 
 
 class Terminal:
@@ -90,14 +53,6 @@ class Terminal:
             self.process.kill()
         self.process.wait()
         os.close(self.master)
-
-
-@pytest.fixture
-def app(tmp_path):
-    # A real file: before Python 3.13, @command cannot read `python -c` source.
-    path = tmp_path / 'app.py'
-    path.write_text(APP)
-    return str(path)
 
 
 @pytest.fixture
@@ -165,62 +120,3 @@ def test_interrupt_ends_the_process(terminal, how):
 def test_background_output_keeps_line_breaks(terminal):
     t = terminal('tick')
     t.expect('tick1\r\ntick2\r\n')
-
-
-def test_piped_stdin(app):
-    result = subprocess.run(
-        [sys.executable, app], input='say a\nsay b',
-        capture_output=True, text=True, timeout=10,
-    )
-    assert result.returncode == 0, result.stderr
-    assert 'GOT a' in result.stdout and 'GOT b' in result.stdout
-    assert 'CLEAN EXIT' in result.stdout
-
-
-class Scripted(LiveCLI):
-    def __init__(self, *lines):
-        super().__init__()
-        self.lines = list(lines)
-        self.out = []
-
-    def read_line_raw(self):
-        if not self.lines:
-            raise EOFError
-        return self.lines.pop(0)
-
-    def safePrint(self, msg='', end='\n', write_buffer=True):
-        self.out.append(str(msg))
-
-
-def test_loop_survives_failing_commands(caplog):
-    calls = []
-
-    @command('boom')
-    def boom(cli):
-        raise ValueError('bad <tag>')
-
-    @command('ok')
-    def ok(cli):
-        calls.append('ok')
-
-    cli = Scripted('boom', 'nope<foo>', 'ok')
-    asyncio.run(cli.run())
-    assert calls == ['ok']
-    assert any('ValueError: bad <tag>' in line for line in cli.out)
-    assert caplog.records[0].exc_info[0] is ValueError
-
-
-def test_async_handler_runs_on_the_application_loop():
-    seen = []
-
-    @command('go')
-    async def go(cli):
-        await asyncio.sleep(0)
-        seen.append(asyncio.get_running_loop())
-
-    async def main():
-        await Scripted('go', 'go').run()
-        return asyncio.get_running_loop()
-
-    loop = asyncio.run(main())
-    assert seen == [loop, loop]

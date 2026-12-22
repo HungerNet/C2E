@@ -5,10 +5,16 @@ import logging
 import os
 import select
 import sys
-import termios
 import threading
-import tty
+import time
 import unicodedata
+
+try:
+    import termios
+    import tty
+except ImportError:  # Windows
+    import msvcrt
+    termios = tty = None
 
 from .dispatch import _error, dispatch, dispatch_argv
 
@@ -26,6 +32,43 @@ def _width(text):
         else 1
         for ch in text
     )
+
+
+def _byte_reader(fd):
+    '''Return a function for _read_line() that reads a file descriptor.'''
+    decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
+
+    def read():
+        while True:
+            # Windows can only poll sockets, so piped input simply blocks there.
+            if termios and not select.select([fd], [], [], _POLL_SECONDS)[0]:
+                return None
+            # One byte at a time: whatever follows the line stays unread, so a
+            # handler that calls input() still receives it. Note that input()
+            # itself may buffer and discard lines pasted after its answer.
+            try:
+                data = os.read(fd, 1)
+            except OSError:  # the terminal went away
+                data = b''
+            text = decoder.decode(data, final=not data)
+            if text or not data:
+                return text
+
+    return read
+
+
+def _windows_key():
+    '''Read a key from the Windows console for _read_line().'''
+    if not msvcrt.kbhit():
+        time.sleep(0.02)
+        return None
+    key = msvcrt.getwch()
+    # Arrow and function keys arrive as a pair. The first half can also be a
+    # real letter (U+00E0), in which case nothing follows it.
+    if key in '\x00\xe0' and msvcrt.kbhit():
+        msvcrt.getwch()
+        return None
+    return '\x04' if key == '\x1a' else key  # Ctrl-Z ends input on Windows
 
 
 class LiveCLI(cmd.Cmd):
@@ -52,20 +95,26 @@ class LiveCLI(cmd.Cmd):
         raises SIGINT and output printed meanwhile keeps its line breaks.
         '''
         fd = sys.stdin.fileno()
-        if not os.isatty(fd):
-            return self._read_line(fd, echo=False)
+        interactive = os.isatty(fd)
+        echo = self.echo and interactive and sys.stdout.isatty()
+        if termios is None and interactive:
+            return self._read_line(_windows_key, echo)
+
+        read = _byte_reader(fd)
+        if not interactive:
+            return self._read_line(read, echo)
 
         old = termios.tcgetattr(fd)
         try:
             # TCSADRAIN keeps type-ahead and pasted lines; the default drops them.
             tty.setcbreak(fd, termios.TCSADRAIN)
-            return self._read_line(fd, echo=self.echo and sys.stdout.isatty())
+            return self._read_line(read, echo)
         finally:
             termios.tcsetattr(fd, termios.TCSADRAIN, old)
 
-    def _read_line(self, fd, echo):
+    def _read_line(self, read, echo):
+        '''Edit a line. `read` returns text, None after a pause, '' at the end.'''
         stop = self._reader_stop
-        decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
         chars = []
         escape = ''
 
@@ -82,23 +131,16 @@ class LiveCLI(cmd.Cmd):
         while True:
             if stop is not None and stop.is_set():
                 raise EOFError
-            if not select.select([fd], [], [], _POLL_SECONDS)[0]:
+            text = read()
+            if text is None:
                 escape = ''  # a lone Esc press, not the start of a sequence
                 continue
-
-            # One byte at a time: whatever follows the line stays unread, so a
-            # handler that calls input() still receives it. Note that input()
-            # itself may buffer and discard lines pasted after its answer.
-            try:
-                data = os.read(fd, 1)
-            except OSError:  # the terminal went away
-                data = b''
-            if not data:
+            if not text:
                 if chars:
                     return ''.join(chars)
                 raise EOFError
 
-            for ch in decoder.decode(data):
+            for ch in text:
                 if escape:
                     # Swallow arrow keys and similar: Esc [ ... final, Esc O x, Esc x
                     escape += ch

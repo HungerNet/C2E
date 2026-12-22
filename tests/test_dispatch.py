@@ -2,12 +2,16 @@
 
 import asyncio
 import json
+import re
+import subprocess
+import sys
 import threading
 import types
 
 import pytest
 
 from c2e import LiveCLI, command
+from c2e.dsl import parse_line
 
 
 class Recorder(LiveCLI):
@@ -229,3 +233,231 @@ def test_async_handlers_run_from_sync_and_async_callers(cli):
 
     asyncio.run(main())
     assert seen == [2, 3, 4]
+
+
+@pytest.mark.parametrize('line, pos, params', [
+    ('x "a b" c', ['a b', 'c'], {}),
+    ("x 'say \"hi\"' ''", ['say "hi"', ''], {}),
+    ("x don't stop", ["don't", 'stop'], {}),
+    ('x "unclosed text', ['"unclosed', 'text'], {}),
+    ('x note:"a b" n:1', [], {'note': 'a b', 'n': '1'}),
+    ('x https://e.com/a?b=c:d', ['https://e.com/a?b=c:d'], {}),
+    ('x C:\\dir 12:30 "--raw" "k:v"', ['C:\\dir', '12:30', '--raw', 'k:v'], {}),
+    ('x link:https://e.com', [], {'link': 'https://e.com'}),
+])
+def test_line_syntax(line, pos, params):
+    parsed = parse_line(line)
+    assert (parsed.sub, parsed.pos, parsed.params, parsed.flags) == ('x', pos, params, {})
+
+
+@pytest.mark.parametrize('run', [
+    lambda cli, *words: cli.onecmd(' '.join(words)),
+    lambda cli, *words: cli.run_argv(list(words)),
+])
+def test_values_are_converted_the_same_way(cli, run):
+    calls = []
+
+    @command('conv')
+    def conv(cli, n: int, on: bool, size: 'float | None' = None, *rest: int):
+        calls.append((n, on, size, rest))
+
+    run(cli, 'conv', '5', 'no')
+    run(cli, 'conv', '5', 'yes', '1.5', '7', '8')
+    assert calls == [(5, False, None, ()), (5, True, 1.5, (7, 8))]
+
+
+def test_invalid_positional_is_reported(cli):
+    @command('num')
+    def num(cli, n: int):
+        raise AssertionError('must not run')
+
+    cli.onecmd('num abc')
+    assert "Invalid value 'abc' for n (expected int)" in cli.out[0]
+
+
+def test_bool_params_and_custom_converters(cli):
+    calls = []
+
+    @command('set')
+    def set_(cli):
+        calls.append((on(), letters()))
+
+    set_.param('on', type=bool, default=True)(lambda value: value)
+    set_.param('letters', type=list, default=[])(lambda value: value)
+
+    cli.onecmd('set on:false letters:ab')
+    cli.run_argv(['set', '--on', 'false', '--letters', 'ab'])
+    cli.onecmd('set on:maybe')
+    assert calls == [(False, ['a', 'b'])] * 2
+    assert "Invalid value 'maybe' for on (expected bool)" in cli.out[0]
+
+
+def test_flag_functions_apply_everywhere(cli):
+    calls = []
+
+    @command('f')
+    def f(cli):
+        calls.append((loud(), plain(), empty()))
+
+    f.flag('loud')(lambda on: 'LOUD' if on else 'quiet')
+
+    @f.flag('plain')
+    def _plain():
+        pass
+
+    @f.flag('empty')
+    def _empty(value):
+        '''Only declares the flag'''
+
+    cli.onecmd('f --loud --plain --empty')
+    cli.run_argv(['f', '--loud', '--plain', '--empty'])
+    cli.onecmd('f')
+    assert calls == [('LOUD', True, True)] * 2 + [('quiet', False, False)]
+
+
+def test_same_name_for_positional_and_param(cli):
+    calls = []
+
+    @command('col')
+    def col(cli, name):
+        calls.append((name, other()))
+
+    col.param('name', default='D')(lambda value: value)
+    col.param('other', default='O')(lambda value: value)
+    cli.run_argv(['col', 'A'])
+    assert calls == [('A', 'O')]
+
+
+def test_children_named_like_spec_attributes(cli):
+    calls = []
+
+    @command('ns')
+    def ns(cli):
+        pass
+
+    for name in ('params', 'desc', 'func', 'start'):
+        ns.child(name)(lambda cli, name=name: calls.append(name))
+
+    cli.onecmd('ns params')
+    cli.onecmd('ns --help')
+    assert calls == ['params']
+    assert 'start' in cli.out[0]
+    assert ns.start.name == 'start'
+
+
+def test_percent_in_descriptions(cli, capsys):
+    @command('pct')
+    def pct(cli):
+        '''Use 50% of (it)'''
+
+    @pct.param('limit')
+    def _limit(value):
+        '''Limit in % of total'''
+
+    for argv in (['--help'], ['pct', '--help']):
+        with pytest.raises(SystemExit) as stop:
+            cli.run_argv(argv)
+        assert stop.value.code == 0
+    output = capsys.readouterr().out
+    assert 'Use 50% of (it)' in output and 'Limit in % of total' in output
+
+
+def test_args_block_formats():
+    @command('one')
+    def one(cli, a=None):
+        __args__ = '''x: [p], --f'''
+        y = 1
+        return y
+
+    @command('two')
+    def two(cli, a=None):
+        __args__ = """x: p
+        y
+        """
+
+    assert list(one.args_meta) == ['x']
+    assert one.args_meta['x'].params == ['p'] and one.args_meta['x'].flags == ['f']
+    assert list(two.args_meta) == ['x', 'y']
+
+
+def test_command_without_source(cli):
+    seen = []
+    exec(
+        "@command('ex')\ndef ex(cli, a): seen.append(a)\n",
+        {'command': command, 'seen': seen},
+    )
+    cli.onecmd('ex 1')
+    assert seen == ['1']
+
+
+def test_default_command_without_arguments(cli):
+    calls = []
+
+    @command('main')
+    def main(cli, a='none'):
+        calls.append(a)
+
+    cli.run_argv([], default_command='main')
+    cli.run_argv(['x'], default_command='main')
+    assert calls == ['none', 'x']
+
+
+def test_help_screens(cli):
+    @command('srv')
+    def srv(cli):
+        '''Manage <servers>'''
+
+    @srv.child('stop')
+    def stop(cli, which):
+        '''Stop one'''
+        __args__ = '''
+        web: max-wait, [note], --now
+        '''
+
+    @stop.param('max-wait', type=int, default=3)
+    def _wait(value):
+        '''Seconds <n> to wait'''
+
+    stop.flag('now')(lambda value: value)
+
+    for line in ('help', 'help srv', 'srv stop --help', 'help srv stop web', 'help nope'):
+        cli.onecmd(line)
+    plain = [re.sub('\x1b\\[[0-9]*m', '', text) for text in cli.out]
+    assert 'srv: Manage <servers>' in plain[0] and 'exit: Close the console' in plain[0]
+    assert 'Usage: srv <child>' in plain[1]
+    assert 'Usage: srv stop <arg> [params] [--flags]' in plain[2]
+    assert 'max-wait (type=int, default=3): Seconds <n> to wait' in plain[2]
+    assert 'Usage: srv stop web <max-wait:int> [note:str] [--flags]' in plain[3]
+    assert plain[4] == 'Error: Unknown command nope'
+    assert not any('\0' in text or '\\' in text or 'of the server' in text for text in plain)
+
+
+def test_help_lists_several_arguments(cli):
+    @command('copy')
+    def copy(cli, src, dst='.', *more):
+        pass
+
+    cli.onecmd('copy --help')
+    assert 'Usage: copy <src> [dst] [more...]' in re.sub('\x1b\\[[0-9]*m', '', cli.out[0])
+
+
+def test_applications_can_replace_builtins(cli):
+    calls = []
+
+    @command('exit')
+    def exit_(cli):
+        calls.append('exit')
+
+    assert cli.onecmd('exit') is None
+    assert calls == ['exit']
+
+
+def test_control_characters_are_not_printed(cli):
+    cli.onecmd('nope\x1b]0;owned\x07')
+    assert '\\x1b]0;owned\\x07' in cli.out[0]
+
+
+def test_messages_are_plain_without_color_maps():
+    code = "from c2e import LiveCLI; LiveCLI().onecmd('nope<b>')"
+    result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)
+    assert result.stdout == 'Error: Unknown command nope<b>\n', result.stderr
