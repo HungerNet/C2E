@@ -1,5 +1,5 @@
 run: true
-version: '1-dev.14'
+version: '1-dev.15'
 description: |
   Dev 1:
   - Initial scaffold
@@ -23,3 +23,11 @@ description: |
   - Fixes
   Dev 14:
   - Add a couple features
+  Dev 15:
+  - Fix run_argv rejecting arguments without a type annotation
+  - Fix hyphenated flags and params being ignored at the prompt
+  - Report unknown, invalid, extra and missing input instead of ignoring it
+  - Add line editing, echo, Ctrl-C and Ctrl-D to the prompt (set echo = False to disable echo)
+  - Keep the console running when a command fails
+  - Support async def commands
+  - Stop params and flags from overwriting module globals
