@@ -56,6 +56,7 @@ class Terminal:
             [sys.executable, app, *args],
             stdin=slave, stdout=slave, stderr=slave,
             preexec_fn=self._own_terminal,
+            env={k: v for k, v in os.environ.items() if k != 'PYTHONUNBUFFERED'},
         )
         os.close(slave)
         self.output = ''
@@ -128,12 +129,20 @@ def test_echo_can_be_disabled(terminal):
     assert t.output.startswith('GOT hi')
 
 
-def test_pasted_lines_and_input_are_kept(terminal):
+def test_pasted_commands_are_kept(terminal):
     t = terminal()
-    t.send('say one\rask\rblue\rsay two\r')
+    t.send('say one\rsay two\rsay three\r')
     t.expect('GOT one')
-    t.expect('ANSWER blue')
     t.expect('GOT two')
+    t.expect('GOT three')
+
+
+def test_handler_can_read_a_pasted_answer(terminal):
+    # Nothing follows the answer: input() may buffer, and so consume, any lines
+    # pasted after the one it returns.
+    t = terminal()
+    t.send('ask\rblue\r')
+    t.expect('ANSWER blue')
 
 
 def test_ctrl_d_exits_cleanly(terminal):

@@ -87,7 +87,8 @@ class LiveCLI(cmd.Cmd):
                 continue
 
             # One byte at a time: whatever follows the line stays unread, so a
-            # handler that calls input() still receives it.
+            # handler that calls input() still receives it. Note that input()
+            # itself may buffer and discard lines pasted after its answer.
             try:
                 data = os.read(fd, 1)
             except OSError:  # the terminal went away
