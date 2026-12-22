@@ -16,7 +16,7 @@ class Terminal:
     def __init__(self, app, *args):
         self.master, slave = pty.openpty()
         self.process = subprocess.Popen(
-            [sys.executable, app, *args],
+            [sys.executable, '-X', 'faulthandler', app, *args],
             stdin=slave, stdout=slave, stderr=slave,
             preexec_fn=self._own_terminal,
             env={k: v for k, v in os.environ.items() if k != 'PYTHONUNBUFFERED'},
@@ -42,17 +42,42 @@ class Terminal:
         while text not in self.output:
             left = deadline - time.monotonic()
             assert left > 0, f'{text!r} not in {self.output!r}'
-            if select.select([self.master], [], [], left)[0]:
-                try:
-                    self.output += os.read(self.master, 4096).decode()
-                except OSError:
-                    assert text in self.output, self.output
+            if not self.read(left):
+                assert text in self.output, self.output
+
+    def read(self, timeout):
+        '''Collect output that arrives in time. Return false once it has ended.'''
+        if select.select([self.master], [], [], timeout)[0]:
+            try:
+                data = os.read(self.master, 4096)
+            except OSError:
+                return False
+            self.output += data.decode(errors='replace')
+            return bool(data)
+        return True
+
+    def wait(self, timeout=10):
+        '''Return the exit code, reading output meanwhile as a terminal would.
+
+        On macOS a process cannot finish exiting while its output is unread.
+        '''
+        deadline = time.monotonic() + timeout
+        while self.process.poll() is None:
+            if time.monotonic() > deadline:
+                self.process.send_signal(signal.SIGABRT)  # prints every thread's stack
+                stop = time.monotonic() + 2
+                while time.monotonic() < stop and self.read(0.1):
+                    pass
+                pytest.fail(f'still running after {timeout}s:\n{self.output}')
+            if not self.read(0.05):
+                time.sleep(0.05)
+        return self.process.returncode
 
     def close(self):
         if self.process.poll() is None:
             self.process.kill()
-        self.process.wait()
         os.close(self.master)
+        self.process.wait()
 
 
 @pytest.fixture
@@ -104,7 +129,7 @@ def test_ctrl_d_exits_cleanly(terminal):
     t = terminal()
     t.send('\x04')
     t.expect('CLEAN EXIT')
-    assert t.process.wait(5) == 0
+    assert t.wait() == 0
 
 
 @pytest.mark.parametrize('how', ['key', 'signal'])
@@ -114,7 +139,8 @@ def test_interrupt_ends_the_process(terminal, how):
         t.send('\x03')
     else:
         t.process.send_signal(signal.SIGINT)
-    assert t.process.wait(5) != 0
+    assert t.wait() != 0
+    assert 'KeyboardInterrupt' in t.output
 
 
 def test_background_output_keeps_line_breaks(terminal):
