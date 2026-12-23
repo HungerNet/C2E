@@ -461,3 +461,13 @@ def test_messages_are_plain_without_color_maps():
     code = "from c2e import LiveCLI; LiveCLI().onecmd('nope<b>')"
     result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)
     assert result.stdout == 'Error: Unknown command nope<b>\n', result.stderr
+
+
+def test_messages_are_plain_when_maps_have_no_colors():
+    code = (
+        'from mapres import setGlobalMaps; '
+        "setGlobalMaps({'name': 'x'}); "
+        "from c2e import LiveCLI; LiveCLI().onecmd('nope<b>')"
+    )
+    result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)
+    assert result.stdout == 'Error: Unknown command nope<b>\n', result.stderr

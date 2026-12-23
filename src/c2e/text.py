@@ -4,6 +4,7 @@ import re
 import unicodedata
 
 from mapres import res
+from mapres.exceptions import MapResError
 
 _TAG = re.compile(r'<[A-Za-z][A-Za-z0-9_]*>')
 _FIELD = re.compile(r'\{(\w+)\}')
@@ -19,14 +20,19 @@ def clean(value):
     )
 
 
+def _has_colors():
+    '''Whether color maps are registered. MapRes 3 raises for unknown tags.'''
+    try:
+        return res('<reset>') != '<reset>'
+    except MapResError:
+        return False
+
+
 def paint(template, **values):
     '''Resolve the template's color tags, then fill in its {fields}.
 
     Values are inserted afterwards, so `<tags>` inside them stay literal.
     Without registered color maps the template's tags are dropped.
     '''
-    if res('<reset>') == '<reset>':
-        styled = _TAG.sub('', template)
-    else:
-        styled = res(template)
+    styled = res(template) if _has_colors() else _TAG.sub('', template)
     return _FIELD.sub(lambda match: clean(values[match.group(1)]), styled)
