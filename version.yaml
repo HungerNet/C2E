@@ -1,5 +1,5 @@
 run: true
-version: '1-dev.17'
+version: '1-dev.18'
 description: |
   Dev 1:
   - Initial scaffold
@@ -41,3 +41,6 @@ description: |
   - Fix children named "params", one-line __args__ and commands without source code
   Dev 17:
   - Fix every message crashing with MapRes 3 when colors are not enabled
+  Dev 18:
+  - Make help and error messages readable on both dark and light terminals
+  - Add set_colors() to choose your own colors

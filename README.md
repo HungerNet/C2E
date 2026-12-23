@@ -100,6 +100,27 @@ resize "my photo.png" 0.5 quality:90 --dry-run
 - Arguments are converted to the handler's annotations. Booleans accept
   `true`/`false`, `yes`/`no`, `on`/`off` and `1`/`0`.
 
+### Colors
+
+The default colors are readable on dark and light terminals. Change any of them
+with `set_colors()`, using one or more MapRes color names, or `''` for plain text:
+
+```python
+from c2e import enable_default_colors, set_colors
+
+enable_default_colors()
+set_colors(command='bold gold', text='gray')
+```
+
+| Style     | Used for                                               | Default        |
+| --------- | ------------------------------------------------------ | -------------- |
+| `heading` | Titles such as "Usage:"                                | `bold`         |
+| `command` | Names of commands, subcommands and documented arguments | `bold blue`    |
+| `option`  | Names of params, flags and arguments                   | `light_purple` |
+| `value`   | Types and default values                               | plain          |
+| `text`    | Descriptions                                           | plain          |
+| `error`   | The word "Error:"                                      | `red`          |
+
 ## Process Arguments
 
 Use `run_argv()` to dispatch a single command with normal positional arguments,

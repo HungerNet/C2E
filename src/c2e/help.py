@@ -12,20 +12,20 @@ def _type_name(type_):
 
 
 def _optional(text):
-    return paint('<dark_gray>[<reset>{text}<dark_gray>]<reset>', text=text)
+    return paint('[<option>{text}<reset>]', text=text)
 
 
 def _required(text):
-    return paint('<dark_gray><<reset>{text}<dark_gray>><reset>', text=text)
+    return paint('<<option>{text}<reset>>', text=text)
 
 
 def _heading(title):
-    return ['', paint('    <light_purple>{title}:<reset>', title=title)]
+    return ['', paint('    <heading>{title}:<reset>', title=title)]
 
 
 def _entry(name, desc):
     return paint(
-        '        <green>{name}<reset>: <gray>{desc}<reset>',
+        '        <command>{name}<reset>: <text>{desc}<reset>',
         name=name,
         desc=desc or _NO_DESCRIPTION,
     )
@@ -36,8 +36,8 @@ def _params_section(params):
         return []
     return _heading('Params') + [
         paint(
-            '        <blue>{name}<reset> (type=<gold>{type}<reset>, '
-            'default=<gray>{default}<reset>): <gray>{desc}<reset>',
+            '        <option>{name}<reset> (type=<value>{type}<reset>, '
+            'default=<value>{default}<reset>): <text>{desc}<reset>',
             name=param.name,
             type=_type_name(param.type_),
             default=param.default,
@@ -52,7 +52,7 @@ def _flags_section(flags):
         return []
     return _heading('Flags') + [
         paint(
-            '        <blue>--{name}<reset>: <gray>{desc}<reset>',
+            '        <option>--{name}<reset>: <text>{desc}<reset>',
             name=flag.name,
             desc=flag.desc or _NO_DESCRIPTION,
         )
@@ -65,7 +65,7 @@ def _args_section(spec):
         return []
     lines = _heading('Args')
     for name, meta in spec.args_meta.items():
-        parts = [paint('<green>{name}<reset>', name=name)]
+        parts = [paint('<command>{name}<reset>', name=name)]
         parts += [_optional(param) for param in meta.params]
         parts += [_optional(f'--{flag}') for flag in meta.flags]
         lines.append('        ' + ' '.join(parts))
@@ -76,14 +76,12 @@ def _path(spec):
     '''The words that select a command, e.g. `server stop`.'''
     parent = getattr(spec, 'parent', None)
     if parent is None:
-        return paint('<gold>{name}<reset>', name=spec.name)
-    return paint(
-        '<gold>{parent}<reset> <green>{name}<reset>', parent=parent.name, name=spec.name
-    )
+        return paint('<command>{name}<reset>', name=spec.name)
+    return paint('<command>{parent} {name}<reset>', parent=parent.name, name=spec.name)
 
 
 def _usage(*parts):
-    return ' '.join([paint('<aqua>Usage:<reset>'), *parts])
+    return ' '.join([paint('<heading>Usage:<reset>'), *parts])
 
 
 def _spec_usage(spec):
@@ -105,7 +103,7 @@ def _spec_usage(spec):
 
 def help_overview(commands):
     '''List every command.'''
-    lines = [paint('<light_purple>Commands:<reset>')]
+    lines = [paint('<heading>Commands:<reset>')]
     lines += [_entry(cmd.name, cmd.desc) for cmd in commands.values()]
     if 'help' not in commands:
         lines.append(_entry('help', 'Show this list, or "help <command>" for details'))
@@ -117,7 +115,7 @@ def help_overview(commands):
 def help_command(cmd):
     lines = [
         paint(
-            '<bold><yellow>{name}<reset>: <gray>{desc}<reset>',
+            '<command>{name}<reset>: <text>{desc}<reset>',
             name=cmd.name,
             desc=cmd.desc or _NO_DESCRIPTION,
         )
@@ -138,7 +136,7 @@ def help_command(cmd):
 def help_child(child):
     lines = [
         paint(
-            '<bold><green>{name}<reset>: <gray>{desc}<reset>',
+            '<command>{name}<reset>: <text>{desc}<reset>',
             name=child.name,
             desc=child.desc or _NO_DESCRIPTION,
         ),
@@ -155,7 +153,7 @@ def help_arg(spec, meta):
     params = {name: spec.params.get(name.replace('-', '_')) for name in meta.params}
     flags = {name: spec.flags.get(name.replace('-', '_')) for name in meta.flags}
 
-    usage = [_path(spec), paint('<aqua>{name}<reset>', name=meta.name)]
+    usage = [_path(spec), paint('<command>{name}<reset>', name=meta.name)]
     for wrap, required in ((_required, True), (_optional, False)):
         for name, param in params.items():
             if (name in meta.required_params) is required:
@@ -165,7 +163,7 @@ def help_arg(spec, meta):
 
     lines = [
         paint(
-            '<bold><aqua>{name}<reset>: <gray>{desc}<reset>',
+            '<command>{name}<reset>: <text>{desc}<reset>',
             name=meta.name,
             desc=spec.desc or _NO_DESCRIPTION,
         ),

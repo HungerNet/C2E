@@ -10,8 +10,9 @@ import types
 
 import pytest
 
-from c2e import LiveCLI, command
+from c2e import LiveCLI, command, set_colors
 from c2e.dsl import parse_line
+from c2e.text import STYLES
 
 
 class Recorder(LiveCLI):
@@ -471,3 +472,41 @@ def test_messages_are_plain_when_maps_have_no_colors():
     )
     result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)
     assert result.stdout == 'Error: Unknown command nope<b>\n', result.stderr
+
+
+@pytest.fixture
+def styles():
+    saved = dict(STYLES)
+    yield
+    STYLES.update(saved)
+
+
+def test_colors_can_be_changed(cli, styles):
+    @command('go')
+    def go(cli):
+        '''Leave'''
+
+    cli.onecmd('go --help')
+    set_colors(command='italic gold', heading='')
+    cli.onecmd('go --help')
+    before, after = cli.out
+    assert before.startswith('\x1b[1m\x1b[94mgo\x1b[0m: Leave')
+    assert after.startswith('\x1b[3m\x1b[33mgo\x1b[0m: Leave')
+    assert '\x1b[1mUsage:' in before and '\nUsage:' in after
+
+
+@pytest.mark.parametrize('wrong', [{'title': 'red'}, {'command': 'bold rainbow'}])
+def test_unknown_styles_and_colors_are_refused(styles, wrong):
+    before = dict(STYLES)
+    with pytest.raises(ValueError, match='title|rainbow'):
+        set_colors(text='red', **wrong)
+    assert STYLES == before
+
+
+def test_style_names_in_text_stay_literal(cli):
+    @command('go')
+    def go(cli):
+        '''Runs <command> with <value>'''
+
+    cli.onecmd('go --help')
+    assert 'Runs <command> with <value>' in cli.out[0]

@@ -15,7 +15,7 @@ class UsageError(Exception):
 
 
 def _error(cli, text):
-    return cli.safePrint(paint('<red>Error:<reset> <gray>{text}<reset>', text=text))
+    return cli.safePrint(paint('<error>Error:<reset> <text>{text}<reset>', text=text))
 
 
 def _signature(func):
