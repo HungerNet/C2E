@@ -1,5 +1,5 @@
 run: true
-version: '1-dev.16'
+version: '1-dev.17'
 description: |
   Dev 1:
   - Initial scaffold
@@ -39,3 +39,5 @@ description: |
   - Clean up help screens, and show plain text when colors are not enabled
   - Fix run_argv with "%" in descriptions, *args handlers, same-named options and default_command
   - Fix children named "params", one-line __args__ and commands without source code
+  Dev 17:
+  - Fix every message crashing with MapRes 3 when colors are not enabled
