@@ -5,3 +5,7 @@ build/
 *.egg-info/
 .env
 helloworld.py
+# Written by the examples
+/bank.log
+/watcher.log
+/servers.json

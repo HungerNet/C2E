@@ -45,7 +45,7 @@ classifiers = [
 
 [project.urls]
 Homepage = "https://github.com/iFamished/C2E"
-Documentation = "https://github.com/iFamished/C2E"
+Documentation = "https://github.com/HungerNet/C2E/tree/main/docs"
 Source = "https://github.com/iFamished/C2E"
 Issues = "https://github.com/iFamished/C2E/issues"
 

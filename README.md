@@ -142,3 +142,22 @@ if __name__ == '__main__':
 `default_command` names the command to run when the arguments do not start with
 one. To run a line of console syntax instead, use `LiveCLI.onecmd()`.
 
+## Documentation
+
+- **[Tutorials](https://github.com/HungerNet/C2E/blob/main/docs/tutorials/README.md)**: nine
+  tutorials in two tracks, from a first command to a live server monitor
+- **[Reference guides](https://github.com/HungerNet/C2E/blob/main/docs/README.md)**: one page
+  per topic
+- [Architecture](https://github.com/HungerNet/C2E/blob/main/docs/architecture.md) (contributors)
+- Examples: [examples/](https://github.com/HungerNet/C2E/blob/main/examples/README.md)
+
+## Development
+
+```bash
+pip install -e . pytest
+pytest
+```
+
+## License
+
+GPL-3.0, see [LICENSE](https://github.com/HungerNet/C2E/blob/main/LICENSE).
